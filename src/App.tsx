@@ -87,6 +87,19 @@ type LogItem = {
   type: string;
 };
 
+type CycleCutoff = {
+  id: string;
+  cutoffAt: string;
+  cutoffTimestamp: number;
+  cutoffBy: string;
+  note?: string;
+  totalSale: number;
+  totalWage: number;
+  totalCom: number;
+  totalRuns: number;
+  playerCount: number;
+};
+
 // ---- Default Dungeon Templates ----
 const DEFAULT_DUNGEON_TEMPLATES: DungeonTemplate[] = [
   {
@@ -174,6 +187,63 @@ function isPlayerMatch(player: Player, identifier: string): boolean {
   if (normPhonetic(pNameClean) === normPhonetic(idClean)) return true;
 
   return false;
+}
+
+// Helper: parse "DD/MM/YYYY" (BE/CE) or "DD-MMM" date strings into a comparable Date
+function parseRowDate(dateStr: string): Date | null {
+  if (!dateStr) return null;
+  const str = dateStr.trim();
+
+  // 1. Try "DD/MM/YY" or "DD/MM/YYYY" e.g. "27/11/2569" or "27/11/2026"
+  const m2 = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
+  if (m2) {
+    let yr = m2[3].length === 2 ? 2000 + Number(m2[3]) : Number(m2[3]);
+    if (yr > 2400) {
+      yr -= 543; // Thai Buddhist Era to CE
+    }
+    return new Date(yr, Number(m2[2]) - 1, Number(m2[1]));
+  }
+
+  // 2. Try "DD-MMM" e.g. "23-Nov"
+  const m1 = str.match(/^(\d{1,2})-([A-Za-z]{3})(?:-(\d{2,4}))?/);
+  if (m1) {
+    const months: Record<string, number> = { Jan:0,Feb:1,Mar:2,Apr:3,May:4,Jun:5,Jul:6,Aug:7,Sep:8,Oct:9,Nov:10,Dec:11 };
+    const mon = months[m1[2]];
+    if (mon !== undefined) {
+      const yr = m1[3] ? (m1[3].length === 2 ? 2000 + Number(m1[3]) : Number(m1[3])) : new Date().getFullYear();
+      return new Date(yr, mon, Number(m1[1]));
+    }
+  }
+
+  // 3. Try "YYYY-MM-DD"
+  const mIso = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (mIso) {
+    return new Date(Number(mIso[1]), Number(mIso[2]) - 1, Number(mIso[3]));
+  }
+
+  return null;
+}
+
+function getRowTimestamp(row: PaymentRow): number {
+  if (row.createdAt) {
+    if (typeof row.createdAt.toDate === "function") {
+      return row.createdAt.toDate().getTime();
+    }
+    if (row.createdAt.seconds) {
+      return row.createdAt.seconds * 1000;
+    }
+    const t = new Date(row.createdAt).getTime();
+    if (!isNaN(t)) return t;
+  }
+  const d = parseRowDate(row.date);
+  if (d) {
+    if (row.time && /^\d{1,2}:\d{2}/.test(row.time)) {
+      const [hh, mm] = row.time.split(":").map(Number);
+      d.setHours(hh || 0, mm || 0, 0, 0);
+    }
+    return d.getTime();
+  }
+  return 0;
 }
 
 // Auto-expand a tier whose label is a floor range (e.g. "1-5", "เหมา 1-5") into individual floor tiers.
@@ -909,6 +979,13 @@ function Dashboard({
   const [commissionRate, setCommissionRate] = useState<number>(10);
   const [adminPass, setAdminPass] = useState<string>("admin");
 
+  // Weekly Cycle Cutoff state
+  const [lastCutoffTime, setLastCutoffTime] = useState<number | null>(null);
+  const [cycleHistory, setCycleHistory] = useState<CycleCutoff[]>([]);
+  const [cycleViewMode, setCycleViewMode] = useState<string>("current"); // "current", "all", or cycle cutoff id
+  const [showCutoffModal, setShowCutoffModal] = useState<boolean>(false);
+  const [cutoffNote, setCutoffNote] = useState<string>("");
+
   const [page, setPage] = useState<Page>("overview");
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [selectedDungeonFilter, setSelectedDungeonFilter] = useState("ทั้งหมด");
@@ -1099,6 +1176,19 @@ function Dashboard({
       setUserAccounts(data);
     }, (err) => console.error("Users sync error:", err));
 
+    // 6. Sync Cycle Cutoff
+    const unsubCycle = onSnapshot(doc(db, "settings", "cycle"), (docSnap) => {
+      if (docSnap.exists()) {
+        const val = docSnap.data();
+        if (val.lastCutoffTime !== undefined) {
+          setLastCutoffTime(val.lastCutoffTime);
+        }
+        if (Array.isArray(val.history)) {
+          setCycleHistory(val.history);
+        }
+      }
+    });
+
     return () => {
       unsubRuns();
       unsubPlayers();
@@ -1106,36 +1196,9 @@ function Dashboard({
       unsubDungeons();
       unsubLogs();
       unsubUsers();
+      unsubCycle();
     };
   }, []);
-
-  // Helper: parse "DD/MM/YYYY" (BE/CE) or "DD-MMM" date strings into a comparable Date
-  const parseRowDate = (dateStr: string): Date | null => {
-    if (!dateStr) return null;
-    const str = dateStr.trim();
-
-    // 1. Try "DD/MM/YY" or "DD/MM/YYYY" e.g. "27/11/2569" or "27/11/2026"
-    const m2 = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
-    if (m2) {
-      let yr = m2[3].length === 2 ? 2000 + Number(m2[3]) : Number(m2[3]);
-      if (yr > 2400) {
-        yr -= 543; // Thai Buddhist Era to CE
-      }
-      return new Date(yr, Number(m2[2]) - 1, Number(m2[1]));
-    }
-
-    // 2. Try "DD-MMM" e.g. "23-Nov"
-    const m1 = str.match(/^(\d{1,2})-([A-Za-z]{3})(?:-(\d{2,4}))?/);
-    if (m1) {
-      const months: Record<string, number> = { Jan:0,Feb:1,Mar:2,Apr:3,May:4,Jun:5,Jul:6,Aug:7,Sep:8,Oct:9,Nov:10,Dec:11 };
-      const mon = months[m1[2]];
-      if (mon !== undefined) {
-        const yr = m1[3] ? (m1[3].length === 2 ? 2000 + Number(m1[3]) : Number(m1[3])) : new Date().getFullYear();
-        return new Date(yr, mon, Number(m1[1]));
-      }
-    }
-    return null;
-  };
 
   // Helper: check if a row matches the selected dungeon/difficulty filter
   const matchesDungeonFilter = (row: PaymentRow, filterKey: string): boolean => {
@@ -1306,13 +1369,35 @@ function Dashboard({
     return Array.from(map.values());
   }, [memberList, rows]);
 
-  // Weekly income summary (all rows, no filter)
+  // Filter rows belonging to the current cycle (since last cutoff)
+  const currentCycleRows = useMemo(() => {
+    if (!lastCutoffTime) return rows;
+    return rows.filter((r) => getRowTimestamp(r) >= lastCutoffTime);
+  }, [rows, lastCutoffTime]);
+
+  // Rows selected for the weekly summary based on cycleViewMode ("current", "all", or cycle cutoff id)
+  const displayedRowsForSummary = useMemo(() => {
+    if (cycleViewMode === "all") return rows;
+    if (cycleViewMode === "current") return currentCycleRows;
+    const past = cycleHistory.find((c) => c.id === cycleViewMode);
+    if (past) {
+      const idx = cycleHistory.findIndex((c) => c.id === cycleViewMode);
+      const prevTime = idx < cycleHistory.length - 1 ? cycleHistory[idx + 1].cutoffTimestamp : 0;
+      return rows.filter((r) => {
+        const t = getRowTimestamp(r);
+        return t <= past.cutoffTimestamp && t >= prevTime;
+      });
+    }
+    return currentCycleRows;
+  }, [cycleViewMode, rows, currentCycleRows, cycleHistory]);
+
+  // Weekly income summary (calculated from selected cycle / current cycle rows)
   const weeklySummary = useMemo(() => {
     return allActivePlayers
       .map((p) => {
-        const pRuns = rows.filter((r) => r.players.includes(p.id) || r.players.some((x) => isPlayerMatch(p, x)));
+        const pRuns = displayedRowsForSummary.filter((r) => r.players.includes(p.id) || r.players.some((x) => isPlayerMatch(p, x)));
         const wage = pRuns.reduce((sum, r) => sum + getPlayerWageForRun(r, p.id, commissionRate, defaultCarryCount, memberList), 0);
-        const com = rows
+        const com = displayedRowsForSummary
           .filter((r) => r.commissionTo && r.commissionTo !== "-" && isPlayerMatch(p, r.commissionTo))
           .reduce((sum, r) => sum + (r.sale * commissionRate) / 100, 0);
 
@@ -1320,7 +1405,7 @@ function Dashboard({
       })
       .filter((p) => p.grand > 0 || p.rounds > 0)
       .sort((a, b) => b.grand - a.grand);
-  }, [rows, allActivePlayers, commissionRate, defaultCarryCount, memberList]);
+  }, [displayedRowsForSummary, allActivePlayers, commissionRate, defaultCarryCount, memberList]);
 
   const pageTitles: Record<Page, [string, string]> = {
     overview: ["ภาพรวมค่าตอบแทน", "ติดตามรายได้ ส่วนแบ่งของทีม และสถิติล่าสุด"],
@@ -1842,6 +1927,75 @@ function Dashboard({
     }
   };
 
+  const handleConfirmCutoff = async () => {
+    try {
+      const now = Date.now();
+      const totalSale = currentCycleRows.reduce((s, r) => s + r.sale, 0);
+      const totalWage = weeklySummary.reduce((s, p) => s + p.wage, 0);
+      const totalCom = weeklySummary.reduce((s, p) => s + p.com, 0);
+      const newCutoff: CycleCutoff = {
+        id: genId(),
+        cutoffAt: new Date().toISOString(),
+        cutoffTimestamp: now,
+        cutoffBy: username || "Admin",
+        note: cutoffNote.trim() || undefined,
+        totalSale,
+        totalWage,
+        totalCom,
+        totalRuns: currentCycleRows.length,
+        playerCount: weeklySummary.length,
+      };
+
+      const updatedHistory = [newCutoff, ...(cycleHistory || [])].slice(0, 50);
+      await setDoc(doc(db, "settings", "cycle"), {
+        lastCutoffTime: now,
+        lastCutoffDateStr: new Date().toLocaleString("th-TH"),
+        history: updatedHistory,
+      }, { merge: true });
+
+      setLastCutoffTime(now);
+      setCycleHistory(updatedHistory);
+      setCycleViewMode("current");
+      setShowCutoffModal(false);
+
+      await addLog(
+        "ตัดรอบสัปดาห์",
+        `ตัดรอบสัปดาห์สำเร็จ (${currentCycleRows.length} รอบ · รวม ฿${formatMoney(totalSale)}) ${cutoffNote.trim() ? `[${cutoffNote.trim()}]` : ""}`,
+        username || "Admin"
+      );
+      notify("ตัดรอบและเริ่มต้นสัปดาห์ใหม่เรียบร้อยแล้ว!");
+    } catch (err: any) {
+      alert("เกิดข้อผิดพลาดในการตัดรอบ: " + err.message);
+    }
+  };
+
+  const handleUndoCutoff = async () => {
+    if (cycleHistory.length === 0) return;
+    const lastCut = cycleHistory[0];
+    const cutDateStr = new Date(lastCut.cutoffTimestamp).toLocaleString("th-TH", { day: "numeric", month: "short", year: "2-digit", hour: "2-digit", minute: "2-digit" });
+    if (!confirm(`ยืนยันยกเลิกการตัดรอบล่าสุด (${cutDateStr} น.) ใช่หรือไม่?\nข้อมูลยอดจะกลับมารวมกับรอบเดิม`)) return;
+
+    const remainingHistory = cycleHistory.slice(1);
+    const newLastCutoff = remainingHistory.length > 0 ? remainingHistory[0].cutoffTimestamp : null;
+
+    try {
+      await setDoc(doc(db, "settings", "cycle"), {
+        lastCutoffTime: newLastCutoff,
+        lastCutoffDateStr: newLastCutoff ? new Date(newLastCutoff).toLocaleString("th-TH") : null,
+        history: remainingHistory,
+      }, { merge: true });
+
+      setLastCutoffTime(newLastCutoff);
+      setCycleHistory(remainingHistory);
+      setCycleViewMode("current");
+
+      await addLog("ยกเลิกการตัดรอบ", `ยกเลิกการตัดรอบล่าสุด สำเร็จ`, username || "Admin");
+      notify("ยกเลิกการตัดรอบล่าสุดเรียบร้อยแล้ว ยอดกลับมารวมตามเดิม");
+    } catch (err: any) {
+      alert("เกิดข้อผิดพลาด: " + err.message);
+    }
+  };
+
   // Shared table row renderer
   const renderTableRow = (row: PaymentRow, showManage: boolean) => {
     const isSplit = isRowActuallySplit(row);
@@ -2167,28 +2321,126 @@ function Dashboard({
             </section>
 
             {/* ===== WEEKLY INCOME SUMMARY ===== */}
-            {weeklySummary.length > 0 && (
-              <section className="content-card">
-                <div className="table-heading">
-                  <div>
-                    <h2>สรุปส่วนแบ่ง รายได้ผู้เล่นประจำสัปดาห์</h2>
-                    <p>คำนวณจากค่าแรงหารเท่า + ค่าคอมมิชชั่นสะสมทั้งหมด</p>
-                  </div>
+            <section className="content-card">
+              <div className="table-heading" style={{ flexWrap: "wrap", gap: "10px" }}>
+                <div>
+                  <h2 style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    <span>สรุปส่วนแบ่ง รายได้ผู้เล่น</span>
+                    {cycleViewMode === "current" && (
+                      <span style={{
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        padding: "2px 8px",
+                        borderRadius: "12px",
+                        background: "#e8f5e9",
+                        color: "#166534",
+                        border: "1px solid #bbf7d0"
+                      }}>
+                        สัปดาห์ปัจจุบัน
+                      </span>
+                    )}
+                    {cycleViewMode === "all" && (
+                      <span style={{
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        padding: "2px 8px",
+                        borderRadius: "12px",
+                        background: "#eff6ff",
+                        color: "#1e40af",
+                        border: "1px solid #bfdbfe"
+                      }}>
+                        สะสมทั้งหมด (All Time)
+                      </span>
+                    )}
+                  </h2>
+                  <p style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", margin: "4px 0 0" }}>
+                    <span>คำนวณจากค่าแรงหารเท่า + ค่าคอมมิชชั่น</span>
+                    {lastCutoffTime && cycleViewMode === "current" && (
+                      <span style={{ fontSize: "11px", color: "#64748b" }}>
+                        · ตัดรอบล่าสุด: {new Date(lastCutoffTime).toLocaleString("th-TH", { day: "numeric", month: "short", year: "2-digit", hour: "2-digit", minute: "2-digit" })} น.
+                      </span>
+                    )}
+                  </p>
                 </div>
-                <div className="table-wrap">
-                  <table>
-                    <thead>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                  {/* Cycle Selector */}
+                  <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12px", fontWeight: 600 }}>
+                    <span style={{ color: "#64748b" }}>เลือกรอบ:</span>
+                    <select
+                      value={cycleViewMode}
+                      onChange={(e) => setCycleViewMode(e.target.value)}
+                      style={{
+                        height: "36px",
+                        border: "1px solid #dce4ec",
+                        borderRadius: "6px",
+                        padding: "0 10px",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        background: "#fff",
+                        color: "#1e293b",
+                        cursor: "pointer"
+                      }}
+                    >
+                      <option value="current">สัปดาห์ปัจจุบัน ({currentCycleRows.length} รอบ)</option>
+                      {cycleHistory.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          รอบ {new Date(c.cutoffTimestamp).toLocaleDateString("th-TH", { day: "numeric", month: "short" })} {c.note ? `(${c.note})` : ""} - {c.totalRuns || 0} รอบ
+                        </option>
+                      ))}
+                      <option value="all">สะสมทั้งหมด (All Time - {rows.length} รอบ)</option>
+                    </select>
+                  </label>
+                  {role === "admin" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCutoffNote("");
+                        setShowCutoffModal(true);
+                      }}
+                      style={{
+                        height: "36px",
+                        padding: "0 14px",
+                        borderRadius: "6px",
+                        border: "1px solid #16a34a",
+                        background: "#16a34a",
+                        color: "#fff",
+                        fontWeight: 600,
+                        fontSize: "12px",
+                        cursor: "pointer",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "6px",
+                        boxShadow: "0 1px 3px rgba(22, 163, 74, 0.2)"
+                      }}
+                    >
+                      🔄 ตัดรอบสัปดาห์ / เริ่มรอบใหม่
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>อันดับ</th>
+                      <th>ชื่อผู้เล่น</th>
+                      <th>จำนวนรอบ</th>
+                      <th>ค่าแรงหารเท่า</th>
+                      <th>ค่าคอม {commissionRate}%</th>
+                      <th>รายรับสุทธิรวม</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {weeklySummary.length === 0 ? (
                       <tr>
-                        <th>อันดับ</th>
-                        <th>ชื่อผู้เล่น</th>
-                        <th>จำนวนรอบ</th>
-                        <th>ค่าแรงหารเท่า</th>
-                        <th>ค่าคอม {commissionRate}%</th>
-                        <th>รายรับสุทธิรวม</th>
+                        <td colSpan={6} style={{ textAlign: "center", padding: "35px", color: "#888" }}>
+                          {cycleViewMode === "current"
+                            ? "ยังไม่มีรายการลงดันเจี้ยนในรอบสัปดาห์นี้ (เริ่มต้นสัปดาห์ใหม่เรียบร้อยแล้ว)"
+                            : "ไม่พบข้อมูลในรอบที่เลือก"}
+                        </td>
                       </tr>
-                    </thead>
-                    <tbody>
-                      {weeklySummary.map((p, idx) => (
+                    ) : (
+                      weeklySummary.map((p, idx) => (
                         <tr key={p.id}>
                           <td><strong>{idx + 1}</strong></td>
                           <td>
@@ -2202,8 +2454,10 @@ function Dashboard({
                           <td style={{ color: "#176bca", fontWeight: 700 }}>฿{formatMoney(p.com)}</td>
                           <td className="money" style={{ fontSize: "14px" }}>฿{formatMoney(p.grand)}</td>
                         </tr>
-                      ))}
-                    </tbody>
+                      ))
+                    )}
+                  </tbody>
+                  {weeklySummary.length > 0 && (
                     <tfoot>
                       <tr>
                         <td colSpan={3} style={{ fontWeight: 700, fontSize: "13px", color: "#172033" }}>รวมทั้งหมด</td>
@@ -2212,10 +2466,10 @@ function Dashboard({
                         <td className="money" style={{ fontSize: "14px" }}>฿{formatMoney(weeklySummary.reduce((s, p) => s + p.grand, 0))}</td>
                       </tr>
                     </tfoot>
-                  </table>
-                </div>
-              </section>
-            )}
+                  )}
+                </table>
+              </div>
+            </section>
           </>
         )}
 
@@ -2861,6 +3115,87 @@ function Dashboard({
                     บันทึกการตั้งค่าระบบ
                   </button>
                 </form>
+              </div>
+
+              {/* Card 2.5: Weekly Cycle Management (Admin Only) */}
+              <div className="settings-card full">
+                <div className="settings-title">
+                  <div className="settings-icon">🔄</div>
+                  <div>
+                    <h2>จัดการรอบสัปดาห์ (Weekly Cycle)</h2>
+                    <p>ตัดรอบรายได้ประจำสัปดาห์ เริ่มสัปดาห์ใหม่ และดูประวัติรอบย้อนหลัง</p>
+                  </div>
+                </div>
+
+                <div style={{ display: "flex", gap: "12px", alignItems: "center", flexWrap: "wrap", margin: "16px 0", background: "#f8fafc", padding: "14px 16px", borderRadius: "8px", border: "1px solid #e2e8f0" }}>
+                  <div style={{ flex: 1, minWidth: "220px" }}>
+                    <span style={{ fontSize: "12px", color: "#64748b", display: "block" }}>สถานะรอบปัจจุบัน</span>
+                    <strong style={{ fontSize: "14px", color: "#1e293b" }}>
+                      {lastCutoffTime
+                        ? `ตัดรอบล่าสุด: ${new Date(lastCutoffTime).toLocaleString("th-TH")}`
+                        : "รอบเริ่มต้น (ยังไม่เคยตัดรอบ)"}
+                    </strong>
+                    <small style={{ display: "block", color: "#16a34a", fontWeight: 600, marginTop: "2px" }}>
+                      มีรายการในสัปดาห์ปัจจุบัน {currentCycleRows.length} รอบ (จากทั้งหมด {rows.length} รอบ)
+                    </small>
+                  </div>
+                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="primary-button"
+                      onClick={() => {
+                        setCutoffNote("");
+                        setShowCutoffModal(true);
+                      }}
+                      style={{ background: "#16a34a", borderColor: "#16a34a" }}
+                    >
+                      🔄 ตัดรอบสัปดาห์ใหม่
+                    </button>
+                    {cycleHistory.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleUndoCutoff}
+                        style={{ border: "1px solid #dce4ec", borderRadius: "6px", padding: "0 12px", height: "36px", background: "#fff", color: "#dc2626", fontWeight: 600, fontSize: "12px", cursor: "pointer" }}
+                      >
+                        ↩️ ยกเลิกการตัดรอบล่าสุด
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {cycleHistory.length > 0 && (
+                  <div>
+                    <h4 style={{ fontSize: "13px", fontWeight: 700, margin: "16px 0 8px", color: "#334155" }}>ประวัติการตัดรอบที่ผ่านมา</h4>
+                    <div className="table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>วันที่ตัดรอบ</th>
+                            <th>หมายเหตุ</th>
+                            <th>จำนวนรอบ</th>
+                            <th>ยอดขายรวม</th>
+                            <th>ค่าแรงรวม</th>
+                            <th>ค่าคอมรวม</th>
+                            <th>ผู้ตัดรอบ</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {cycleHistory.map((c) => (
+                            <tr key={c.id}>
+                              <td><strong>{new Date(c.cutoffTimestamp).toLocaleString("th-TH")}</strong></td>
+                              <td>{c.note || "-"}</td>
+                              <td>{c.totalRuns} รอบ</td>
+                              <td style={{ color: "#176bca", fontWeight: 600 }}>฿{formatMoney(c.totalSale)}</td>
+                              <td style={{ color: "#27ae60", fontWeight: 600 }}>฿{formatMoney(c.totalWage)}</td>
+                              <td>฿{formatMoney(c.totalCom)}</td>
+                              <td><small>{c.cutoffBy}</small></td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Card 3: Permissions Information */}
@@ -3805,6 +4140,97 @@ function Dashboard({
             >
               ปิดหน้าต่าง
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* ======================== MODAL: CONFIRM CYCLE CUTOFF ======================== */}
+      {showCutoffModal && role === "admin" && (
+        <div className="modal-backdrop" onMouseDown={() => setShowCutoffModal(false)}>
+          <div
+            className="modal"
+            onMouseDown={(e) => e.stopPropagation()}
+            style={{ width: "480px", maxHeight: "90vh" }}
+          >
+            <button type="button" className="modal-close" onClick={() => setShowCutoffModal(false)}>×</button>
+            <span className="eyebrow" style={{ color: "#16a34a" }}>จัดการรอบสัปดาห์ (Admin Only)</span>
+            <h2>ยืนยันการตัดรอบสัปดาห์</h2>
+            <p>สรุปยอดรายได้ประจำสัปดาห์ และเริ่มต้นรอบใหม่สำหรับสัปดาห์นี้</p>
+
+            <div style={{
+              background: "#f8fafc",
+              border: "1px solid #e2e8f0",
+              borderRadius: "8px",
+              padding: "14px",
+              margin: "14px 0"
+            }}>
+              <div style={{ fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "8px" }}>
+                📊 สรุปยอดที่จะตัดรอบ (สัปดาห์นี้):
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", fontSize: "12px" }}>
+                <div style={{ background: "#fff", padding: "8px 10px", borderRadius: "6px", border: "1px solid #cbd5e1" }}>
+                  <span style={{ color: "#64748b", display: "block" }}>จำนวนรอบที่เล่น</span>
+                  <strong style={{ fontSize: "14px", color: "#0f172a" }}>{currentCycleRows.length} รอบ</strong>
+                </div>
+                <div style={{ background: "#fff", padding: "8px 10px", borderRadius: "6px", border: "1px solid #cbd5e1" }}>
+                  <span style={{ color: "#64748b", display: "block" }}>ผู้เล่นที่มีรายได้</span>
+                  <strong style={{ fontSize: "14px", color: "#0f172a" }}>{weeklySummary.length} คน</strong>
+                </div>
+                <div style={{ background: "#fff", padding: "8px 10px", borderRadius: "6px", border: "1px solid #cbd5e1" }}>
+                  <span style={{ color: "#64748b", display: "block" }}>ยอดขายรวม</span>
+                  <strong style={{ fontSize: "14px", color: "#176bca" }}>
+                    ฿{currentCycleRows.reduce((s, r) => s + r.sale, 0).toLocaleString()}
+                  </strong>
+                </div>
+                <div style={{ background: "#fff", padding: "8px 10px", borderRadius: "6px", border: "1px solid #cbd5e1" }}>
+                  <span style={{ color: "#64748b", display: "block" }}>กองกลางค่าแรงสุทธิ</span>
+                  <strong style={{ fontSize: "14px", color: "#16a34a" }}>
+                    ฿{weeklySummary.reduce((s, p) => s + p.wage, 0).toLocaleString()}
+                  </strong>
+                </div>
+              </div>
+            </div>
+
+            <label className="field" style={{ marginTop: "10px" }}>
+              <span>หมายเหตุรอบ (ระบุหรือไม่ก็ได้ เช่น รอบ 24-30 พ.ย. 69)</span>
+              <input
+                type="text"
+                value={cutoffNote}
+                onChange={(e) => setCutoffNote(e.target.value)}
+                placeholder="เช่น รอบ 24-30 พ.ย. 2569"
+              />
+            </label>
+
+            <div style={{
+              background: "#eff6ff",
+              border: "1px solid #bfdbfe",
+              color: "#1e40af",
+              padding: "10px 12px",
+              borderRadius: "6px",
+              fontSize: "12px",
+              margin: "12px 0",
+              lineHeight: 1.5
+            }}>
+              💡 <strong>ข้อมูลประวัติรอบทั้งหมดในตารางจะไม่ถูกลบ</strong> ข้อมูลยังคงอยู่ครบเหมือนเดิม 100% แต่ตารางรายได้ผู้เล่นจะรีเซ็ตเป็น 0 เพื่อเริ่มนับรอบสัปดาห์ใหม่ และคุณยังสามารถเลือกดูย้อนหลังรอบนี้ได้ตลอดเวลา
+            </div>
+
+            <div style={{ display: "flex", gap: "10px", marginTop: "16px" }}>
+              <button
+                type="button"
+                className="primary-button"
+                style={{ flex: 1, background: "#16a34a", borderColor: "#16a34a" }}
+                onClick={handleConfirmCutoff}
+              >
+                ยืนยันตัดรอบและเริ่มสัปดาห์ใหม่
+              </button>
+              <button
+                type="button"
+                style={{ padding: "0 16px", height: "38px", border: "1px solid #dce4ec", borderRadius: "6px", background: "#fff", cursor: "pointer" }}
+                onClick={() => setShowCutoffModal(false)}
+              >
+                ยกเลิก
+              </button>
+            </div>
           </div>
         </div>
       )}
