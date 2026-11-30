@@ -982,10 +982,14 @@ function Dashboard({
 
   // Weekly Cycle Cutoff state
   const [lastCutoffTime, setLastCutoffTime] = useState<number | null>(null);
+  const [currentCycleName, setCurrentCycleName] = useState<string>("");
   const [cycleHistory, setCycleHistory] = useState<CycleCutoff[]>([]);
   const [cycleViewMode, setCycleViewMode] = useState<string>("current"); // "current", "all", or cycle cutoff id
   const [showCutoffModal, setShowCutoffModal] = useState<boolean>(false);
   const [cutoffNote, setCutoffNote] = useState<string>("");
+  const [newCycleNameInput, setNewCycleNameInput] = useState<string>("");
+  const [editingCycle, setEditingCycle] = useState<{ id: string; name: string } | null>(null);
+  const [editCycleNameVal, setEditCycleNameVal] = useState<string>("");
 
   const [page, setPage] = useState<Page>("overview");
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -1183,6 +1187,9 @@ function Dashboard({
         const val = docSnap.data();
         if (val.lastCutoffTime !== undefined) {
           setLastCutoffTime(val.lastCutoffTime);
+        }
+        if (val.currentCycleName !== undefined) {
+          setCurrentCycleName(val.currentCycleName || "");
         }
         if (Array.isArray(val.history)) {
           setCycleHistory(val.history);
@@ -1928,18 +1935,77 @@ function Dashboard({
     }
   };
 
+  const handleOpenCutoffModal = () => {
+    if (currentCycleName) {
+      setCutoffNote(currentCycleName);
+    } else if (currentCycleRows.length > 0) {
+      const dates = currentCycleRows.map((r) => r.date).filter(Boolean);
+      const uniqueDates = Array.from(new Set(dates));
+      if (uniqueDates.length === 1) {
+        setCutoffNote(`รอบ ${uniqueDates[0]}`);
+      } else if (uniqueDates.length > 1) {
+        setCutoffNote(`รอบ ${uniqueDates[uniqueDates.length - 1]} - ${uniqueDates[0]}`);
+      } else {
+        setCutoffNote(`รอบ ${getNowDateStr()}`);
+      }
+    } else {
+      setCutoffNote(`รอบ ${getNowDateStr()}`);
+    }
+    setNewCycleNameInput("");
+    setShowCutoffModal(true);
+  };
+
+  const handleOpenEditCycle = (id: string, initialName: string) => {
+    setEditingCycle({ id, name: initialName });
+    setEditCycleNameVal(initialName);
+  };
+
+  const handleSaveCycleNameEdit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingCycle) return;
+    const trimmed = editCycleNameVal.trim();
+    try {
+      if (editingCycle.id === "current") {
+        await setDoc(doc(db, "settings", "cycle"), {
+          currentCycleName: trimmed,
+        }, { merge: true });
+        setCurrentCycleName(trimmed);
+        notify("แก้ไขชื่อรอบปัจจุบันเรียบร้อยแล้ว");
+      } else {
+        const updatedHistory = cycleHistory.map((c) => {
+          if (c.id === editingCycle.id) {
+            return { ...c, note: trimmed || undefined };
+          }
+          return c;
+        });
+        await setDoc(doc(db, "settings", "cycle"), {
+          history: updatedHistory,
+        }, { merge: true });
+        setCycleHistory(updatedHistory);
+        notify("แก้ไขชื่อรอบเก่าเรียบร้อยแล้ว");
+      }
+      await addLog("แก้ไขชื่อรอบ", `เปลี่ยนชื่อรอบเป็น "${trimmed || "-"}"`, username || "Admin");
+      setEditingCycle(null);
+    } catch (err: any) {
+      alert("เกิดข้อผิดพลาดในการบันทึกชื่อรอบ: " + err.message);
+    }
+  };
+
   const handleConfirmCutoff = async () => {
     try {
       const now = Date.now();
       const totalSale = currentCycleRows.reduce((s, r) => s + r.sale, 0);
       const totalWage = weeklySummary.reduce((s, p) => s + p.wage, 0);
       const totalCom = weeklySummary.reduce((s, p) => s + p.com, 0);
+      const oldNote = cutoffNote.trim() || undefined;
+      const newName = newCycleNameInput.trim() || "";
+
       const newCutoff: CycleCutoff = {
         id: genId(),
         cutoffAt: new Date().toISOString(),
         cutoffTimestamp: now,
         cutoffBy: username || "Admin",
-        note: cutoffNote.trim() || undefined,
+        note: oldNote,
         totalSale,
         totalWage,
         totalCom,
@@ -1951,17 +2017,19 @@ function Dashboard({
       await setDoc(doc(db, "settings", "cycle"), {
         lastCutoffTime: now,
         lastCutoffDateStr: new Date().toLocaleString("th-TH"),
+        currentCycleName: newName,
         history: updatedHistory,
       }, { merge: true });
 
       setLastCutoffTime(now);
+      setCurrentCycleName(newName);
       setCycleHistory(updatedHistory);
       setCycleViewMode("current");
       setShowCutoffModal(false);
 
       await addLog(
         "ตัดรอบสัปดาห์",
-        `ตัดรอบสัปดาห์สำเร็จ (${currentCycleRows.length} รอบ · รวม ฿${formatMoney(totalSale)}) ${cutoffNote.trim() ? `[${cutoffNote.trim()}]` : ""}`,
+        `ตัดรอบสำเร็จ: รอบเก่า "${oldNote || "-"}" (${currentCycleRows.length} รอบ) · เริ่มรอบใหม่ "${newName || "สัปดาห์ปัจจุบัน"}"`,
         username || "Admin"
       );
       notify("ตัดรอบและเริ่มต้นสัปดาห์ใหม่เรียบร้อยแล้ว!");
@@ -1978,15 +2046,18 @@ function Dashboard({
 
     const remainingHistory = cycleHistory.slice(1);
     const newLastCutoff = remainingHistory.length > 0 ? remainingHistory[0].cutoffTimestamp : null;
+    const restoredName = lastCut.note || "";
 
     try {
       await setDoc(doc(db, "settings", "cycle"), {
         lastCutoffTime: newLastCutoff,
         lastCutoffDateStr: newLastCutoff ? new Date(newLastCutoff).toLocaleString("th-TH") : null,
+        currentCycleName: restoredName,
         history: remainingHistory,
       }, { merge: true });
 
       setLastCutoffTime(newLastCutoff);
+      setCurrentCycleName(restoredName);
       setCycleHistory(remainingHistory);
       setCycleViewMode("current");
 
@@ -2337,7 +2408,20 @@ function Dashboard({
                         color: "#166534",
                         border: "1px solid #bbf7d0"
                       }}>
-                        สัปดาห์ปัจจุบัน
+                        {currentCycleName || "สัปดาห์ปัจจุบัน"}
+                      </span>
+                    )}
+                    {cycleViewMode !== "current" && cycleViewMode !== "all" && (
+                      <span style={{
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        padding: "2px 8px",
+                        borderRadius: "12px",
+                        background: "#fef3c7",
+                        color: "#92400e",
+                        border: "1px solid #fde68a"
+                      }}>
+                        ย้อนหลัง: {cycleHistory.find((c) => c.id === cycleViewMode)?.note || "รอบที่เลือก"}
                       </span>
                     )}
                     {cycleViewMode === "all" && (
@@ -2382,22 +2466,60 @@ function Dashboard({
                         cursor: "pointer"
                       }}
                     >
-                      <option value="current">สัปดาห์ปัจจุบัน ({currentCycleRows.length} รอบ)</option>
-                      {cycleHistory.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          รอบ {new Date(c.cutoffTimestamp).toLocaleDateString("th-TH", { day: "numeric", month: "short" })} {c.note ? `(${c.note})` : ""} - {c.totalRuns || 0} รอบ
-                        </option>
-                      ))}
+                      <option value="current">
+                        {currentCycleName
+                          ? `${currentCycleName} (${currentCycleRows.length} รอบ)`
+                          : `สัปดาห์ปัจจุบัน (${currentCycleRows.length} รอบ)`}
+                      </option>
+                      {cycleHistory.map((c) => {
+                        const dateStr = new Date(c.cutoffTimestamp).toLocaleDateString("th-TH", { day: "numeric", month: "short" });
+                        const label = c.note ? `${c.note} - ${c.totalRuns || 0} รอบ` : `รอบ ${dateStr} - ${c.totalRuns || 0} รอบ`;
+                        return (
+                          <option key={c.id} value={c.id}>
+                            {label}
+                          </option>
+                        );
+                      })}
                       <option value="all">สะสมทั้งหมด (All Time - {rows.length} รอบ)</option>
                     </select>
                   </label>
-                  {role === "admin" && (
+                  {role === "admin" && cycleViewMode !== "all" && (
                     <button
                       type="button"
                       onClick={() => {
-                        setCutoffNote("");
-                        setShowCutoffModal(true);
+                        if (cycleViewMode === "current") {
+                          handleOpenEditCycle("current", currentCycleName || "สัปดาห์ปัจจุบัน");
+                        } else {
+                          const past = cycleHistory.find((c) => c.id === cycleViewMode);
+                          if (past) {
+                            const dateStr = new Date(past.cutoffTimestamp).toLocaleDateString("th-TH", { day: "numeric", month: "short" });
+                            handleOpenEditCycle(past.id, past.note || `รอบ ${dateStr}`);
+                          }
+                        }
                       }}
+                      style={{
+                        height: "36px",
+                        padding: "0 10px",
+                        borderRadius: "6px",
+                        border: "1px solid #cbd5e1",
+                        background: "#fff",
+                        color: "#176bca",
+                        fontWeight: 600,
+                        fontSize: "12px",
+                        cursor: "pointer",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "4px"
+                      }}
+                      title="แก้ไขชื่อรอบนี้"
+                    >
+                      แก้ไขชื่อรอบ
+                    </button>
+                  )}
+                  {role === "admin" && (
+                    <button
+                      type="button"
+                      onClick={handleOpenCutoffModal}
                       style={{
                         height: "36px",
                         padding: "0 14px",
@@ -3131,11 +3253,33 @@ function Dashboard({
                 <div style={{ display: "flex", gap: "12px", alignItems: "center", flexWrap: "wrap", margin: "16px 0", background: "#f8fafc", padding: "14px 16px", borderRadius: "8px", border: "1px solid #e2e8f0" }}>
                   <div style={{ flex: 1, minWidth: "220px" }}>
                     <span style={{ fontSize: "12px", color: "#64748b", display: "block" }}>สถานะรอบปัจจุบัน</span>
-                    <strong style={{ fontSize: "14px", color: "#1e293b" }}>
+                    <strong style={{ fontSize: "14px", color: "#1e293b", display: "flex", alignItems: "center", gap: "8px" }}>
+                      <span>{currentCycleName || "สัปดาห์ปัจจุบัน"}</span>
+                      {role === "admin" && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditCycle("current", currentCycleName || "สัปดาห์ปัจจุบัน")}
+                          style={{
+                            border: "1px solid #cbd5e1",
+                            borderRadius: "4px",
+                            padding: "1px 8px",
+                            fontSize: "11px",
+                            background: "#fff",
+                            color: "#176bca",
+                            cursor: "pointer",
+                            fontWeight: 600
+                          }}
+                          title="แก้ไขชื่อรอบปัจจุบัน"
+                        >
+                          แก้ไขชื่อ
+                        </button>
+                      )}
+                    </strong>
+                    <small style={{ display: "block", color: "#64748b", marginTop: "2px" }}>
                       {lastCutoffTime
                         ? `ตัดรอบล่าสุด: ${new Date(lastCutoffTime).toLocaleString("th-TH")}`
                         : "รอบเริ่มต้น (ยังไม่เคยตัดรอบ)"}
-                    </strong>
+                    </small>
                     <small style={{ display: "block", color: "#16a34a", fontWeight: 600, marginTop: "2px" }}>
                       มีรายการในสัปดาห์ปัจจุบัน {currentCycleRows.length} รอบ (จากทั้งหมด {rows.length} รอบ)
                     </small>
@@ -3144,10 +3288,7 @@ function Dashboard({
                     <button
                       type="button"
                       className="primary-button"
-                      onClick={() => {
-                        setCutoffNote("");
-                        setShowCutoffModal(true);
-                      }}
+                      onClick={handleOpenCutoffModal}
                       style={{ background: "#16a34a", borderColor: "#16a34a", display: "flex", alignItems: "center", gap: "6px" }}
                     >
                       {icons.refresh} ตัดรอบสัปดาห์ใหม่
@@ -3172,24 +3313,48 @@ function Dashboard({
                         <thead>
                           <tr>
                             <th>วันที่ตัดรอบ</th>
-                            <th>หมายเหตุ</th>
+                            <th>ชื่อรอบ / หมายเหตุ</th>
                             <th>จำนวนรอบ</th>
                             <th>ยอดขายรวม</th>
                             <th>ค่าแรงรวม</th>
                             <th>ค่าคอมรวม</th>
                             <th>ผู้ตัดรอบ</th>
+                            {role === "admin" && <th>จัดการ</th>}
                           </tr>
                         </thead>
                         <tbody>
                           {cycleHistory.map((c) => (
                             <tr key={c.id}>
                               <td><strong>{new Date(c.cutoffTimestamp).toLocaleString("th-TH")}</strong></td>
-                              <td>{c.note || "-"}</td>
+                              <td>
+                                <strong style={{ color: "#0f172a" }}>{c.note || "-"}</strong>
+                              </td>
                               <td>{c.totalRuns} รอบ</td>
                               <td style={{ color: "#176bca", fontWeight: 600 }}>฿{formatMoney(c.totalSale)}</td>
                               <td style={{ color: "#27ae60", fontWeight: 600 }}>฿{formatMoney(c.totalWage)}</td>
                               <td>฿{formatMoney(c.totalCom)}</td>
                               <td><small>{c.cutoffBy}</small></td>
+                              {role === "admin" && (
+                                <td>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenEditCycle(c.id, c.note || "")}
+                                    style={{
+                                      border: "1px solid #cbd5e1",
+                                      borderRadius: "4px",
+                                      padding: "3px 8px",
+                                      fontSize: "11px",
+                                      background: "#eff6ff",
+                                      color: "#1d4ed8",
+                                      cursor: "pointer",
+                                      fontWeight: 600
+                                    }}
+                                    title="แก้ไขชื่อรอบนี้"
+                                  >
+                                    แก้ไขชื่อ
+                                  </button>
+                                </td>
+                              )}
                             </tr>
                           ))}
                         </tbody>
@@ -4193,15 +4358,37 @@ function Dashboard({
               </div>
             </div>
 
-            <label className="field" style={{ marginTop: "10px" }}>
-              <span>หมายเหตุรอบ (ระบุหรือไม่ก็ได้ เช่น รอบ 24-30 พ.ย. 69)</span>
-              <input
-                type="text"
-                value={cutoffNote}
-                onChange={(e) => setCutoffNote(e.target.value)}
-                placeholder="เช่น รอบ 24-30 พ.ย. 2569"
-              />
-            </label>
+            <div style={{ display: "flex", flexDirection: "column", gap: "12px", marginTop: "12px" }}>
+              <label className="field">
+                <span style={{ fontWeight: 600, color: "#1e293b" }}>
+                  1. ชื่อของรอบเก่าที่กำลังจะตัดยอด ({currentCycleRows.length} รอบ)
+                </span>
+                <input
+                  type="text"
+                  value={cutoffNote}
+                  onChange={(e) => setCutoffNote(e.target.value)}
+                  placeholder="เช่น รอบ 24-30 พ.ย. 2569"
+                />
+                <small style={{ color: "#64748b", marginTop: "2px" }}>
+                  ชื่อนี้จะใช้บันทึกเก็บไว้ในประวัติ (History) สามารถย้อนดูหรือแก้ไขชื่อได้ตลอดเวลา
+                </small>
+              </label>
+
+              <label className="field">
+                <span style={{ fontWeight: 600, color: "#1e293b" }}>
+                  2. ชื่อ/วันที่ของรอบใหม่ที่จะเริ่มต้น
+                </span>
+                <input
+                  type="text"
+                  value={newCycleNameInput}
+                  onChange={(e) => setNewCycleNameInput(e.target.value)}
+                  placeholder="เช่น รอบ 1-7 ธ.ค. 2569 หรือ สัปดาห์ใหม่ 30/11 (หากเว้นว่างจะแสดง 'สัปดาห์ปัจจุบัน')"
+                />
+                <small style={{ color: "#64748b", marginTop: "2px" }}>
+                  ชื่อสำหรับรอบสัปดาห์ใหม่ที่กำลังจะเริ่มนับ (เริ่มต้นที่ 0 รอบ)
+                </small>
+              </label>
+            </div>
 
             <div style={{
               background: "#eff6ff",
@@ -4234,6 +4421,55 @@ function Dashboard({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* ======================== MODAL: EDIT CYCLE NAME ======================== */}
+      {editingCycle && role === "admin" && (
+        <div className="modal-backdrop" onMouseDown={() => setEditingCycle(null)}>
+          <form
+            className="modal"
+            onSubmit={handleSaveCycleNameEdit}
+            onMouseDown={(e) => e.stopPropagation()}
+            style={{ width: "420px" }}
+          >
+            <button type="button" className="modal-close" onClick={() => setEditingCycle(null)}>×</button>
+            <span className="eyebrow" style={{ color: "#176bca" }}>จัดการรอบสัปดาห์</span>
+            <h2>แก้ไขชื่อรอบ</h2>
+            <p>
+              {editingCycle.id === "current"
+                ? "แก้ไขชื่อของรอบปัจจุบันที่กำลังบันทึกข้อมูลอยู่"
+                : "แก้ไขชื่อหรือหมายเหตุของรอบเก่าในประวัติ"}
+            </p>
+
+            <label className="field" style={{ marginTop: "16px" }}>
+              <span>ชื่อรอบ</span>
+              <input
+                required
+                autoFocus
+                value={editCycleNameVal}
+                onChange={(e) => setEditCycleNameVal(e.target.value)}
+                placeholder="เช่น รอบ 24-30 พ.ย. 2569"
+              />
+            </label>
+
+            <div className="modal-actions" style={{ display: "flex", gap: "10px", marginTop: "16px" }}>
+              <button
+                type="submit"
+                className="primary-button"
+                style={{ flex: 1, background: "#16a34a", borderColor: "#16a34a" }}
+              >
+                บันทึกการแก้ไข
+              </button>
+              <button
+                type="button"
+                style={{ padding: "0 16px", height: "38px", border: "1px solid #dce4ec", borderRadius: "6px", background: "#fff", cursor: "pointer" }}
+                onClick={() => setEditingCycle(null)}
+              >
+                ยกเลิก
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
