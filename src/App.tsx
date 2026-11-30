@@ -459,6 +459,7 @@ const icons = {
   user: <Icon size={16}><circle cx="12" cy="8" r="4" /><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7" /></Icon>,
   lock: <Icon size={16}><rect x="3" y="11" width="18" height="11" rx="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></Icon>,
   info: <Icon size={16}><circle cx="12" cy="12" r="9" /><path d="M12 16v-4M12 8h.01" /></Icon>,
+  refresh: <Icon size={16}><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /><path d="M3 3v5h5" /><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" /><path d="M16 21h5v-5" /></Icon>,
 };
 
 // ======================== ADMIN AUTH MODAL ========================
@@ -2285,7 +2286,7 @@ function Dashboard({
                     style={{ height: "35px", border: "1px solid #dce4ec", borderRadius: "5px", padding: "0 8px", fontSize: "12px" }}
                   />
                   {(filterDateFrom || filterDateTo) && (
-                    <button type="button" onClick={() => { setFilterDateFrom(""); setFilterDateTo(""); }} style={{ border: "1px solid #dce4ec", borderRadius: "5px", padding: "0 8px", height: "35px", fontSize: "11px", background: "#f8fafc", cursor: "pointer", color: "#64748b" }}>✕ ล้างวันที่</button>
+                    <button type="button" onClick={() => { setFilterDateFrom(""); setFilterDateTo(""); }} style={{ border: "1px solid #dce4ec", borderRadius: "5px", padding: "0 8px", height: "35px", fontSize: "11px", background: "#f8fafc", cursor: "pointer", color: "#64748b" }}>ล้างวันที่</button>
                   )}
                 </div>
               </div>
@@ -2413,7 +2414,7 @@ function Dashboard({
                         boxShadow: "0 1px 3px rgba(22, 163, 74, 0.2)"
                       }}
                     >
-                      🔄 ตัดรอบสัปดาห์ / เริ่มรอบใหม่
+                      {icons.refresh} ตัดรอบสัปดาห์ / เริ่มรอบใหม่
                     </button>
                   )}
                 </div>
@@ -2505,7 +2506,7 @@ function Dashboard({
                   style={{ height: "35px", border: "1px solid #dce4ec", borderRadius: "5px", padding: "0 8px", fontSize: "12px" }}
                 />
                 {(filterDateFrom || filterDateTo) && (
-                  <button type="button" onClick={() => { setFilterDateFrom(""); setFilterDateTo(""); }} style={{ border: "1px solid #dce4ec", borderRadius: "5px", padding: "0 8px", height: "35px", fontSize: "11px", background: "#f8fafc", cursor: "pointer", color: "#64748b" }}>✕ ล้างวันที่</button>
+                  <button type="button" onClick={() => { setFilterDateFrom(""); setFilterDateTo(""); }} style={{ border: "1px solid #dce4ec", borderRadius: "5px", padding: "0 8px", height: "35px", fontSize: "11px", background: "#f8fafc", cursor: "pointer", color: "#64748b" }}>ล้างวันที่</button>
                 )}
               </div>
             </div>
@@ -3120,7 +3121,7 @@ function Dashboard({
               {/* Card 2.5: Weekly Cycle Management (Admin Only) */}
               <div className="settings-card full">
                 <div className="settings-title">
-                  <div className="settings-icon">🔄</div>
+                  <div className="settings-icon">{icons.history}</div>
                   <div>
                     <h2>จัดการรอบสัปดาห์ (Weekly Cycle)</h2>
                     <p>ตัดรอบรายได้ประจำสัปดาห์ เริ่มสัปดาห์ใหม่ และดูประวัติรอบย้อนหลัง</p>
@@ -3147,9 +3148,9 @@ function Dashboard({
                         setCutoffNote("");
                         setShowCutoffModal(true);
                       }}
-                      style={{ background: "#16a34a", borderColor: "#16a34a" }}
+                      style={{ background: "#16a34a", borderColor: "#16a34a", display: "flex", alignItems: "center", gap: "6px" }}
                     >
-                      🔄 ตัดรอบสัปดาห์ใหม่
+                      {icons.refresh} ตัดรอบสัปดาห์ใหม่
                     </button>
                     {cycleHistory.length > 0 && (
                       <button
@@ -3157,7 +3158,7 @@ function Dashboard({
                         onClick={handleUndoCutoff}
                         style={{ border: "1px solid #dce4ec", borderRadius: "6px", padding: "0 12px", height: "36px", background: "#fff", color: "#dc2626", fontWeight: 600, fontSize: "12px", cursor: "pointer" }}
                       >
-                        ↩️ ยกเลิกการตัดรอบล่าสุด
+                        ยกเลิกการตัดรอบล่าสุด
                       </button>
                     )}
                   </div>
@@ -3410,12 +3411,13 @@ function Dashboard({
                         position: "absolute",
                         right: "8px",
                         pointerEvents: "none",
-                        fontSize: "16px",
-                        color: "#64748b"
+                        color: "#64748b",
+                        display: "flex",
+                        alignItems: "center"
                       }}
                       title="เลือกจากปฏิทิน"
                     >
-                      📅
+                      {icons.calendar}
                     </span>
                   </div>
                 </label>
@@ -3571,7 +3573,7 @@ function Dashboard({
                     }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
                         <strong style={{ fontSize: "12px", color: "#1e293b", display: "flex", alignItems: "center", gap: "6px" }}>
-                          <span>💰</span> ระบุราคาต่อชั้น (บาท)
+                          ระบุราคาต่อชั้น (บาท)
                         </strong>
                         <span style={{ fontSize: "12px", color: "#64748b" }}>
                           รวมราคาฐาน: <strong style={{ color: "#16a34a", fontSize: "13px" }}>฿{selectedTiers.reduce((s, t) => s + (Number(t.price) || 0), 0).toLocaleString()}</strong>
@@ -4026,7 +4028,7 @@ function Dashboard({
                       onClick={() => setCurrentSlipBase64("")}
                       style={{ marginLeft: "auto", color: "#d9534f", fontSize: "12px", border: 0, background: "none", cursor: "pointer" }}
                     >
-                      ✕ ลบสลิป
+                      ลบสลิป
                     </button>
                   </div>
                 )}
@@ -4165,7 +4167,7 @@ function Dashboard({
               margin: "14px 0"
             }}>
               <div style={{ fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "8px" }}>
-                📊 สรุปยอดที่จะตัดรอบ (สัปดาห์นี้):
+                สรุปยอดที่จะตัดรอบ (สัปดาห์นี้):
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", fontSize: "12px" }}>
                 <div style={{ background: "#fff", padding: "8px 10px", borderRadius: "6px", border: "1px solid #cbd5e1" }}>
@@ -4211,7 +4213,7 @@ function Dashboard({
               margin: "12px 0",
               lineHeight: 1.5
             }}>
-              💡 <strong>ข้อมูลประวัติรอบทั้งหมดในตารางจะไม่ถูกลบ</strong> ข้อมูลยังคงอยู่ครบเหมือนเดิม 100% แต่ตารางรายได้ผู้เล่นจะรีเซ็ตเป็น 0 เพื่อเริ่มนับรอบสัปดาห์ใหม่ และคุณยังสามารถเลือกดูย้อนหลังรอบนี้ได้ตลอดเวลา
+              <strong>หมายเหตุ: ข้อมูลประวัติรอบทั้งหมดในตารางจะไม่ถูกลบ</strong> ข้อมูลยังคงอยู่ครบเหมือนเดิม 100% แต่ตารางรายได้ผู้เล่นจะรีเซ็ตเป็น 0 เพื่อเริ่มนับรอบสัปดาห์ใหม่ และคุณยังสามารถเลือกดูย้อนหลังรอบนี้ได้ตลอดเวลา
             </div>
 
             <div style={{ display: "flex", gap: "10px", marginTop: "16px" }}>
