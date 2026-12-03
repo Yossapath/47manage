@@ -224,6 +224,33 @@ function parseRowDate(dateStr: string): Date | null {
   return null;
 }
 
+function parseInputDate(ymd: string): Date | null {
+  if (!ymd) return null;
+  const parts = ymd.split("-");
+  if (parts.length !== 3) return null;
+  const yr = Number(parts[0]);
+  const mo = Number(parts[1]) - 1;
+  const dy = Number(parts[2]);
+  if (isNaN(yr) || isNaN(mo) || isNaN(dy)) return null;
+  return new Date(yr, mo, dy);
+}
+
+function getLocalYmd(d: Date = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function formatThaiDateFromYmd(ymd: string): string {
+  const d = parseInputDate(ymd);
+  if (!d) return ymd;
+  const dd = String(d.getDate()).padStart(2, "0");
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const yyyy = d.getFullYear() + 543;
+  return `${dd}/${mm}/${yyyy}`;
+}
+
 function getRowTimestamp(row: PaymentRow): number {
   if (row.createdAt) {
     if (typeof row.createdAt.toDate === "function") {
@@ -244,6 +271,17 @@ function getRowTimestamp(row: PaymentRow): number {
     return d.getTime();
   }
   return 0;
+}
+
+function getRowComparableDate(row: PaymentRow): Date | null {
+  const parsed = parseRowDate(row.date);
+  if (parsed) return parsed;
+  const ts = getRowTimestamp(row);
+  if (ts > 0) {
+    const dt = new Date(ts);
+    return new Date(dt.getFullYear(), dt.getMonth(), dt.getDate());
+  }
+  return null;
 }
 
 // Auto-expand a tier whose label is a floor range (e.g. "1-5", "เหมา 1-5") into individual floor tiers.
@@ -997,6 +1035,12 @@ function Dashboard({
   const [dateFilter, setDateFilter] = useState("");
   const [filterDateFrom, setFilterDateFrom] = useState("");
   const [filterDateTo, setFilterDateTo] = useState("");
+
+  // Reports page date filter state
+  const [reportDateMode, setReportDateMode] = useState<"range" | "single">("range");
+  const [reportDateFrom, setReportDateFrom] = useState<string>("");
+  const [reportDateTo, setReportDateTo] = useState<string>("");
+  const [reportSingleDate, setReportSingleDate] = useState<string>("");
   const [showAdd, setShowAdd] = useState(false);
   const [selectedRow, setSelectedRow] = useState<PaymentRow | null>(null);
   const [editRow, setEditRow] = useState<PaymentRow | null>(null);
@@ -1265,15 +1309,15 @@ function Dashboard({
       let matchFrom = true;
       let matchTo = true;
       if (filterDateFrom || filterDateTo) {
-        const rowDate = parseRowDate(row.date);
+        const rowDate = getRowComparableDate(row);
         if (filterDateFrom) {
-          const from = new Date(filterDateFrom);
-          if (!rowDate || rowDate < from) matchFrom = false;
+          const from = parseInputDate(filterDateFrom);
+          if (!rowDate || (from && rowDate < from)) matchFrom = false;
         }
         if (filterDateTo) {
-          const to = new Date(filterDateTo);
-          to.setHours(23, 59, 59);
-          if (!rowDate || rowDate > to) matchTo = false;
+          const to = parseInputDate(filterDateTo);
+          if (to) to.setHours(23, 59, 59, 999);
+          if (!rowDate || (to && rowDate > to)) matchTo = false;
         }
       }
       return matchDungeon && matchDate && matchFrom && matchTo;
@@ -1399,13 +1443,13 @@ function Dashboard({
     return currentCycleRows;
   }, [cycleViewMode, rows, currentCycleRows, cycleHistory]);
 
-  // Weekly income summary (calculated from selected cycle / current cycle rows)
-  const weeklySummary = useMemo(() => {
+  // Shared helper: calculate per-player wage & commission summary for a given set of rows
+  const summarizePlayersForRows = (targetRows: PaymentRow[]) => {
     return allActivePlayers
       .map((p) => {
-        const pRuns = displayedRowsForSummary.filter((r) => r.players.includes(p.id) || r.players.some((x) => isPlayerMatch(p, x)));
+        const pRuns = targetRows.filter((r) => r.players.includes(p.id) || r.players.some((x) => isPlayerMatch(p, x)));
         const wage = pRuns.reduce((sum, r) => sum + getPlayerWageForRun(r, p.id, commissionRate, defaultCarryCount, memberList), 0);
-        const com = displayedRowsForSummary
+        const com = targetRows
           .filter((r) => r.commissionTo && r.commissionTo !== "-" && isPlayerMatch(p, r.commissionTo))
           .reduce((sum, r) => sum + (r.sale * commissionRate) / 100, 0);
 
@@ -1413,7 +1457,71 @@ function Dashboard({
       })
       .filter((p) => p.grand > 0 || p.rounds > 0)
       .sort((a, b) => b.grand - a.grand);
-  }, [displayedRowsForSummary, allActivePlayers, commissionRate, defaultCarryCount, memberList]);
+  };
+
+  // Weekly income summary (calculated from selected cycle / current cycle rows)
+  const weeklySummary = useMemo(
+    () => summarizePlayersForRows(displayedRowsForSummary),
+    [displayedRowsForSummary, allActivePlayers, commissionRate, defaultCarryCount, memberList]
+  );
+
+  // Reports page filtered rows & summary
+  const reportRows = useMemo(() => {
+    return rows.filter((row) => {
+      if (reportDateMode === "single") {
+        if (!reportSingleDate) return true;
+        const target = parseInputDate(reportSingleDate);
+        const rowDate = getRowComparableDate(row);
+        if (!target || !rowDate) return false;
+        return (
+          rowDate.getFullYear() === target.getFullYear() &&
+          rowDate.getMonth() === target.getMonth() &&
+          rowDate.getDate() === target.getDate()
+        );
+      }
+      if (!reportDateFrom && !reportDateTo) return true;
+      const rowDate = getRowComparableDate(row);
+      if (!rowDate) return false;
+      if (reportDateFrom) {
+        const from = parseInputDate(reportDateFrom);
+        if (from && rowDate < from) return false;
+      }
+      if (reportDateTo) {
+        const to = parseInputDate(reportDateTo);
+        if (to) {
+          to.setHours(23, 59, 59, 999);
+          if (rowDate > to) return false;
+        }
+      }
+      return true;
+    });
+  }, [rows, reportDateMode, reportDateFrom, reportDateTo, reportSingleDate]);
+
+  const reportTotal = useMemo(() => reportRows.reduce((sum, r) => sum + r.sale, 0), [reportRows]);
+  const reportCommission = reportTotal * (commissionRate / 100);
+  const reportPayout = reportTotal - reportCommission;
+  const reportSummary = useMemo(
+    () => summarizePlayersForRows(reportRows),
+    [reportRows, allActivePlayers, commissionRate, defaultCarryCount, memberList]
+  );
+
+  const reportDateLabel = useMemo(() => {
+    if (reportDateMode === "single" && reportSingleDate) {
+      return `วันที่ ${formatThaiDateFromYmd(reportSingleDate)}`;
+    }
+    if (reportDateMode === "range") {
+      if (reportDateFrom && reportDateTo) {
+        return `วันที่ ${formatThaiDateFromYmd(reportDateFrom)} – ${formatThaiDateFromYmd(reportDateTo)}`;
+      }
+      if (reportDateFrom) {
+        return `ตั้งแต่วันที่ ${formatThaiDateFromYmd(reportDateFrom)}`;
+      }
+      if (reportDateTo) {
+        return `ถึงวันที่ ${formatThaiDateFromYmd(reportDateTo)}`;
+      }
+    }
+    return "ทั้งหมดในระบบ";
+  }, [reportDateMode, reportSingleDate, reportDateFrom, reportDateTo]);
 
   const pageTitles: Record<Page, [string, string]> = {
     overview: ["ภาพรวมค่าตอบแทน", "ติดตามรายได้ ส่วนแบ่งของทีม และสถิติล่าสุด"],
@@ -2810,57 +2918,233 @@ function Dashboard({
         {/* ======================== PAGE: REPORTS ======================== */}
         {page === "reports" && (
           <section className="page-stack">
-            <div className="report-filter">
+            <div className="report-filter" style={{ flexWrap: "wrap", gap: "12px" }}>
               <div>
                 <span className="eyebrow">รายงานสรุปผลงาน</span>
                 <h2>ภาพรวมรายได้และส่วนแบ่งรายบุคคล</h2>
+                <p style={{ margin: "4px 0 0", fontSize: "12px", color: "#64748b" }}>
+                  กำลังแสดง: <strong style={{ color: "#176bca" }}>{reportDateLabel}</strong> ({reportRows.length} รอบ)
+                </p>
               </div>
-              <button
-                className="primary-button"
-                onClick={() => {
-                  let csv = "วันที่,ดันเจี้ยน,ลูกค้า,ยอดขาย,ค่าคอม,ทีมแบก\n";
-                  rows.forEach((r) => {
-                    csv += `"${r.date}","${r.dungeon}","${r.ctm}",${r.sale},${(r.sale * commissionRate) / 100},"${r.players.join(";")}"\n`;
-                  });
-                  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement("a");
-                  a.href = url;
-                  a.download = `47manage-report-${new Date().toISOString().slice(0, 10)}.csv`;
-                  a.click();
-                  notify("ดาวน์โหลดไฟล์ CSV เรียบร้อยแล้ว");
-                }}
-              >
-                {icons.download} ส่งออก CSV
-              </button>
+
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginLeft: "auto" }}>
+                {/* Quick date presets */}
+                <div style={{ display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReportDateMode("range");
+                      setReportDateFrom("");
+                      setReportDateTo("");
+                      setReportSingleDate("");
+                    }}
+                    style={{
+                      height: "34px",
+                      padding: "0 10px",
+                      borderRadius: "5px",
+                      border: "1px solid #dce4ec",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      background: !(reportDateFrom || reportDateTo || reportSingleDate) ? "#176bca" : "#f8fafc",
+                      color: !(reportDateFrom || reportDateTo || reportSingleDate) ? "#fff" : "#475569",
+                    }}
+                  >
+                    ทั้งหมด
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const todayYmd = getLocalYmd();
+                      setReportDateMode("single");
+                      setReportSingleDate(todayYmd);
+                      setReportDateFrom("");
+                      setReportDateTo("");
+                    }}
+                    style={{
+                      height: "34px",
+                      padding: "0 10px",
+                      borderRadius: "5px",
+                      border: "1px solid #dce4ec",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      background: reportDateMode === "single" && reportSingleDate === getLocalYmd() ? "#176bca" : "#f8fafc",
+                      color: reportDateMode === "single" && reportSingleDate === getLocalYmd() ? "#fff" : "#475569",
+                    }}
+                  >
+                    วันนี้
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const now = new Date();
+                      const past = new Date(now);
+                      past.setDate(now.getDate() - 6);
+                      setReportDateMode("range");
+                      setReportDateFrom(getLocalYmd(past));
+                      setReportDateTo(getLocalYmd(now));
+                      setReportSingleDate("");
+                    }}
+                    style={{
+                      height: "34px",
+                      padding: "0 10px",
+                      borderRadius: "5px",
+                      border: "1px solid #dce4ec",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      background: "#f8fafc",
+                      color: "#475569",
+                    }}
+                  >
+                    7 วันล่าสุด
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const now = new Date();
+                      const first = new Date(now.getFullYear(), now.getMonth(), 1);
+                      setReportDateMode("range");
+                      setReportDateFrom(getLocalYmd(first));
+                      setReportDateTo(getLocalYmd(now));
+                      setReportSingleDate("");
+                    }}
+                    style={{
+                      height: "34px",
+                      padding: "0 10px",
+                      borderRadius: "5px",
+                      border: "1px solid #dce4ec",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      background: "#f8fafc",
+                      color: "#475569",
+                    }}
+                  >
+                    เดือนนี้
+                  </button>
+                </div>
+
+                {/* Filter mode selector & date inputs */}
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", background: "#f8fafc", padding: "4px 8px", borderRadius: "6px", border: "1px solid #dce4ec" }}>
+                  <span style={{ color: "#64748b", display: "flex", alignItems: "center" }}>{icons.calendar}</span>
+                  <select
+                    value={reportDateMode}
+                    onChange={(e) => setReportDateMode(e.target.value as "range" | "single")}
+                    style={{
+                      height: "30px",
+                      border: "1px solid #dce4ec",
+                      borderRadius: "5px",
+                      padding: "0 8px",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      background: "#fff",
+                      color: "#1e293b",
+                      cursor: "pointer"
+                    }}
+                  >
+                    <option value="range">ช่วงวันที่ (ตั้งแต่–ถึง)</option>
+                    <option value="single">เลือกวันเดียว</option>
+                  </select>
+
+                  {reportDateMode === "range" ? (
+                    <>
+                      <input
+                        type="date"
+                        value={reportDateFrom}
+                        onChange={(e) => setReportDateFrom(e.target.value)}
+                        title="ตั้งแต่วันที่"
+                        style={{ height: "30px", border: "1px solid #dce4ec", borderRadius: "5px", padding: "0 8px", fontSize: "12px", background: "#fff" }}
+                      />
+                      <span style={{ color: "#94a3b8", fontSize: "12px" }}>–</span>
+                      <input
+                        type="date"
+                        value={reportDateTo}
+                        onChange={(e) => setReportDateTo(e.target.value)}
+                        title="ถึงวันที่"
+                        style={{ height: "30px", border: "1px solid #dce4ec", borderRadius: "5px", padding: "0 8px", fontSize: "12px", background: "#fff" }}
+                      />
+                    </>
+                  ) : (
+                    <input
+                      type="date"
+                      value={reportSingleDate}
+                      onChange={(e) => setReportSingleDate(e.target.value)}
+                      title="เลือกวันที่ต้องการดู"
+                      style={{ height: "30px", border: "1px solid #dce4ec", borderRadius: "5px", padding: "0 8px", fontSize: "12px", background: "#fff" }}
+                    />
+                  )}
+
+                  {(reportDateFrom || reportDateTo || reportSingleDate) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReportDateFrom("");
+                        setReportDateTo("");
+                        setReportSingleDate("");
+                      }}
+                      style={{ border: "1px solid #dce4ec", borderRadius: "5px", padding: "0 8px", height: "30px", fontSize: "11px", background: "#fff", cursor: "pointer", color: "#dc2626", fontWeight: 600 }}
+                    >
+                      ล้างวันที่
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  className="primary-button"
+                  onClick={() => {
+                    let csv = "\uFEFFวันที่,เวลา,ดันเจี้ยน,ระดับ,Tier,ลูกค้า,ยอดขาย,ค่าคอม,ทีมแบก\n";
+                    reportRows.forEach((r) => {
+                      const playerNames = r.players.map((pid) => memberList.find((m) => m.id === pid)?.name || pid).join("; ");
+                      csv += `"${r.date}","${r.time}","${r.dungeon}","${r.difficulty}","${r.tier}","${r.ctm}",${r.sale},${(r.sale * commissionRate) / 100},"${playerNames}"\n`;
+                    });
+                    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    const suffix = reportDateMode === "single" && reportSingleDate
+                      ? reportSingleDate
+                      : (reportDateFrom || reportDateTo)
+                        ? `${reportDateFrom || "start"}-to-${reportDateTo || "now"}`
+                        : new Date().toISOString().slice(0, 10);
+                    a.download = `47manage-report-${suffix}.csv`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    notify(`ดาวน์โหลดไฟล์ CSV (${reportRows.length} รอบ) เรียบร้อยแล้ว`);
+                  }}
+                >
+                  {icons.download} ส่งออก CSV
+                </button>
+              </div>
             </div>
 
             <div className="report-layout">
               <article className="report-card chart-card">
                 <div className="card-title">
                   <div>
-                    <h3>ยอดรวมสะสมในระบบ</h3>
-                    <p>สรุปการลงดันเจี้ยนทั้งหมด {rows.length} รอบ</p>
+                    <h3>{reportDateFrom || reportDateTo || reportSingleDate ? "ยอดรวมตามวันที่เลือก" : "ยอดรวมสะสมในระบบ"}</h3>
+                    <p>สรุปการลงดันเจี้ยน {reportRows.length} รอบ ({reportDateLabel})</p>
                   </div>
-                  <strong>฿{total.toLocaleString()}</strong>
+                  <strong>฿{reportTotal.toLocaleString()}</strong>
                 </div>
                 <div className="bar-chart">
                   {(() => {
-                    const sortedChartMembers = memberList
-                      .map((p) => {
-                        const pRuns = rows.filter((r) => r.players.includes(p.id) || r.players.some((x) => isPlayerMatch(p, x)));
-                        const inc = pRuns.reduce((sum, r) => sum + getPlayerWageForRun(r, p.id, commissionRate, defaultCarryCount, memberList), 0);
-                        return { ...p, inc };
-                      })
-                      .sort((a, b) => b.inc - a.inc)
-                      .slice(0, 7);
-
-                    return sortedChartMembers.map((p) => {
-                      const barH = total > 0 ? Math.max(20, Math.min(160, (p.inc / (total / 3)) * 140)) : 20;
+                    const topMembers = reportSummary.slice(0, 7);
+                    if (topMembers.length === 0) {
                       return (
-                        <div key={p.id} title={`${p.name}: ฿${formatMoney(p.inc)}`}>
+                        <div style={{ width: "100%", height: "100%", justifyContent: "center", color: "#94a3b8", fontSize: "12px" }}>
+                          ไม่มีข้อมูลในช่วงวันที่ที่เลือก
+                        </div>
+                      );
+                    }
+                    const maxGrand = Math.max(...topMembers.map((m) => m.grand), 1);
+                    return topMembers.map((p) => {
+                      const barH = p.grand > 0 ? Math.max(22, Math.round((p.grand / maxGrand) * 145)) : 16;
+                      return (
+                        <div key={p.id} title={`${p.name}: สุทธิ ฿${formatMoney(p.grand)} (ค่าแรง ฿${formatMoney(p.wage)} / คอม ฿${formatMoney(p.com)})`}>
                           <span style={{ height: `${barH}px`, background: p.color }}></span>
-                          <small>{p.name.replace(/^K\./i, "").slice(0, 5)}</small>
+                          <small>{p.name.replace(/^K\./i, "").slice(0, 6)}</small>
                         </div>
                       );
                     });
@@ -2872,17 +3156,22 @@ function Dashboard({
                 <div className="card-title">
                   <div>
                     <h3>สัดส่วนรายได้</h3>
-                    <p>การแบ่งยอดขาย {commissionRate}% คอมมิชชั่น</p>
+                    <p>การแบ่งยอดขาย {commissionRate}% คอมมิชชั่น ({reportDateLabel})</p>
                   </div>
                 </div>
                 <div className="donut-wrap">
-                  <div className="donut">
+                  <div
+                    className="donut"
+                    style={{
+                      background: `radial-gradient(circle, white 50%, transparent 51%), conic-gradient(#2377cb 0 ${100 - commissionRate}%, #a9d1f4 ${100 - commissionRate}%)`
+                    }}
+                  >
                     <strong>{100 - commissionRate}%</strong>
                     <span>ค่าแรงทีม</span>
                   </div>
                   <div className="legend">
-                    <span><i className="blue"></i> กองกลางค่าแรง <b>฿{payout.toLocaleString()}</b></span>
-                    <span><i className="light"></i> ค่าคอม {commissionRate}% <b>฿{commission.toLocaleString()}</b></span>
+                    <span><i className="blue"></i> กองกลางค่าแรง <b>฿{formatMoney(reportPayout)}</b></span>
+                    <span><i className="light"></i> ค่าคอม {commissionRate}% <b>฿{formatMoney(reportCommission)}</b></span>
                   </div>
                 </div>
               </article>
@@ -2890,10 +3179,13 @@ function Dashboard({
 
             {/* Detailed Member Ranked Table */}
             <div className="content-card">
-              <div className="table-heading">
+              <div className="table-heading" style={{ flexWrap: "wrap", gap: "8px" }}>
                 <div>
                   <h2>อันดับรายรับสุทธิสมาชิก</h2>
-                  <p>คำนวณจากค่าแรงที่หารเท่า + ค่าคอมมิชชั่น {commissionRate}% ของแต่ละคน</p>
+                  <p>คำนวณจากค่าแรงที่หารเท่า + ค่าคอมมิชชั่น {commissionRate}% ({reportDateLabel})</p>
+                </div>
+                <div style={{ fontSize: "12px", color: "#475569", background: "#f8fafc", padding: "6px 12px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
+                  ยอดขายรวม <strong style={{ color: "#176bca" }}>฿{formatMoney(reportTotal)}</strong> · <strong>{reportRows.length} รอบ</strong>
                 </div>
               </div>
               <div className="table-wrap">
@@ -2909,22 +3201,40 @@ function Dashboard({
                     </tr>
                   </thead>
                   <tbody>
-                    {weeklySummary.map((p, idx) => (
-                      <tr key={p.id}>
-                        <td><strong>{idx + 1}</strong></td>
-                        <td>
-                          <div className="name-cell">
-                            <PlayerAvatar player={p} small />
-                            <strong>{p.name}</strong>
-                          </div>
+                    {reportSummary.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} style={{ textAlign: "center", padding: "32px", color: "#94a3b8" }}>
+                          ไม่พบข้อมูลการลงดันเจี้ยนในช่วงวันที่ที่เลือก
                         </td>
-                        <td>{p.rounds} รอบ</td>
-                        <td style={{ color: "#27ae60", fontWeight: 700 }}>฿{formatMoney(p.wage)}</td>
-                        <td style={{ color: "#176bca", fontWeight: 700 }}>฿{formatMoney(p.com)}</td>
-                        <td className="money" style={{ fontSize: "14px" }}>฿{formatMoney(p.grand)}</td>
                       </tr>
-                    ))}
+                    ) : (
+                      reportSummary.map((p, idx) => (
+                        <tr key={p.id}>
+                          <td><strong>{idx + 1}</strong></td>
+                          <td>
+                            <div className="name-cell">
+                              <PlayerAvatar player={p} small />
+                              <strong>{p.name}</strong>
+                            </div>
+                          </td>
+                          <td>{p.rounds} รอบ</td>
+                          <td style={{ color: "#27ae60", fontWeight: 700 }}>฿{formatMoney(p.wage)}</td>
+                          <td style={{ color: "#176bca", fontWeight: 700 }}>฿{formatMoney(p.com)}</td>
+                          <td className="money" style={{ fontSize: "14px" }}>฿{formatMoney(p.grand)}</td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
+                  {reportSummary.length > 0 && (
+                    <tfoot>
+                      <tr style={{ background: "#f8fafc", fontWeight: 700, borderTop: "2px solid #e2e8f0" }}>
+                        <td colSpan={3} style={{ textAlign: "right", color: "#334155" }}>รวมทั้งหมด ({reportRows.length} รอบ)</td>
+                        <td style={{ color: "#27ae60" }}>฿{formatMoney(reportSummary.reduce((s, p) => s + p.wage, 0))}</td>
+                        <td style={{ color: "#176bca" }}>฿{formatMoney(reportSummary.reduce((s, p) => s + p.com, 0))}</td>
+                        <td className="money" style={{ fontSize: "14px" }}>฿{formatMoney(reportSummary.reduce((s, p) => s + p.grand, 0))}</td>
+                      </tr>
+                    </tfoot>
+                  )}
                 </table>
               </div>
             </div>
